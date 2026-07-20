@@ -1,0 +1,749 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<title>Renewal — subscription tracker</title>
+
+<!-- PWA (reuse the same manifest.json / sw.js trick as your vinyl app) -->
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Renewal">
+<meta name="theme-color" content="#0E1116">
+
+<!-- PWA install assets (all local, one-drop deploy) -->
+<link rel="manifest" href="./manifest.json">
+<link rel="apple-touch-icon" href="./icon-180.png">
+
+<style>
+  :root{
+    --ink:#0E1116;        /* background */
+    --panel:#161B22;      /* cards */
+    --panel-2:#1C232D;    /* nested / inputs */
+    --line:#28313D;       /* hairlines */
+    --text:#E6EAF0;
+    --muted:#8B95A5;
+    --mint:#3DDC97;       /* primary / money under control */
+    --mint-dim:#123528;
+    --amber:#F5B851;      /* renews soon */
+    --rose:#F2607B;       /* pricey / overdue */
+    --mono: "SF Mono","JetBrains Mono",ui-monospace,"Cascadia Code",Menlo,Consolas,monospace;
+    --sans: system-ui,-apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+  }
+  *{box-sizing:border-box;}
+  html,body{margin:0;}
+  body{
+    font-family:var(--sans);
+    background:var(--ink);
+    color:var(--text);
+    -webkit-tap-highlight-color:transparent;
+    padding:0 16px calc(48px + env(safe-area-inset-bottom));
+    max-width:680px; margin:0 auto;
+    min-height:100vh;
+  }
+  h1,h2,h3{margin:0; font-weight:650; letter-spacing:-0.02em;}
+  .mono{font-family:var(--mono); font-variant-numeric:tabular-nums;}
+
+  /* ---------- Header ---------- */
+  header{
+    display:flex; align-items:center; gap:10px;
+    padding:22px 4px 14px;
+  }
+  .logo{
+    width:30px;height:30px;border-radius:9px;
+    background:linear-gradient(150deg,var(--mint),#2AA9BD);
+    display:grid;place-items:center;color:#06120C;font-weight:800;
+    font-family:var(--mono);
+  }
+  header .name{font-size:16px; text-transform:uppercase; letter-spacing:.22em; font-weight:700;}
+  header .tag{color:var(--muted); font-size:12px; margin-top:1px;}
+
+  /* ---------- Hero (the signature) ---------- */
+  .hero{
+    background:
+      radial-gradient(120% 140% at 85% -20%, rgba(61,220,151,.14), transparent 55%),
+      var(--panel);
+    border:1px solid var(--line);
+    border-radius:20px;
+    padding:22px 22px 20px;
+  }
+  .hero .eyebrow{
+    color:var(--muted); font-size:12px; text-transform:uppercase;
+    letter-spacing:.14em;
+  }
+  .hero .year{
+    font-family:var(--mono); font-variant-numeric:tabular-nums;
+    font-size:clamp(40px,13vw,64px); line-height:1.02; font-weight:600;
+    margin:6px 0 2px; letter-spacing:-0.03em;
+  }
+  .hero .year .cur{color:var(--mint); font-size:.5em; vertical-align:top; margin-right:2px;}
+  .hero .sub{color:var(--muted); font-size:13.5px;}
+  .hero-split{
+    display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-top:18px;
+  }
+  .stat{
+    background:var(--panel-2); border:1px solid var(--line);
+    border-radius:12px; padding:12px 14px;
+  }
+  .stat .k{color:var(--muted); font-size:11px; text-transform:uppercase; letter-spacing:.1em;}
+  .stat .v{font-family:var(--mono); font-variant-numeric:tabular-nums; font-size:19px; margin-top:3px;}
+
+  /* ---------- Upcoming ---------- */
+  .section-label{
+    color:var(--muted); font-size:12px; text-transform:uppercase;
+    letter-spacing:.14em; margin:24px 4px 10px;
+  }
+  .upcoming{
+    display:flex; gap:8px; overflow-x:auto; padding-bottom:2px;
+    scrollbar-width:none;
+  }
+  .upcoming::-webkit-scrollbar{display:none;}
+  .up-card{
+    flex:0 0 auto; min-width:132px;
+    background:var(--panel); border:1px solid var(--line);
+    border-radius:14px; padding:12px 14px;
+  }
+  .up-card .days{font-family:var(--mono); font-size:22px; font-weight:600;}
+  .up-card .lbl{color:var(--muted); font-size:11px;}
+  .up-card .nm{font-size:13px; margin-top:8px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;}
+  .up-card.soon{border-color:rgba(245,184,81,.5);}
+  .up-card.soon .days{color:var(--amber);}
+
+  /* ---------- Add form ---------- */
+  .add{
+    background:var(--panel); border:1px solid var(--line);
+    border-radius:18px; padding:16px; margin-top:8px;
+  }
+  .grid{display:grid; gap:10px;}
+  .g2{grid-template-columns:1fr 1fr;}
+  .g3{grid-template-columns:1.4fr .8fr .8fr;}
+  label{display:block; color:var(--muted); font-size:11px; margin:0 0 5px 2px; letter-spacing:.03em;}
+  input,select{
+    width:100%; background-color:var(--panel-2); color:var(--text);
+    -webkit-text-fill-color:var(--text);      /* iOS: force the value text to be visible */
+    border:1px solid var(--line); border-radius:11px;
+    padding:13px 12px; font-size:16px;         /* 16px stops iOS auto-zoom on focus */
+    font-family:var(--sans); line-height:1.2;
+    outline:none; -webkit-appearance:none; appearance:none;
+  }
+  input:focus,select:focus{border-color:var(--mint);}
+  input.money{font-family:var(--mono); font-variant-numeric:tabular-nums; letter-spacing:.02em;}
+  select{
+    background-image:url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='12' height='8' viewBox='0 0 12 8'><path d='M1 1.5 6 6.5 11 1.5' fill='none' stroke='%238B95A5' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/></svg>");
+    background-repeat:no-repeat; background-position:right 13px center; background-size:12px 8px;
+    padding-right:34px;
+  }
+  .btn{
+    border:none; border-radius:12px; padding:13px 16px; font-size:15px;
+    font-weight:600; font-family:var(--sans); cursor:pointer; color:#06120C;
+    background:var(--mint); width:100%;
+  }
+  .btn:active{transform:scale(.99);}
+  .btn.ghost{background:var(--panel-2); color:var(--text); border:1px solid var(--line);}
+  .btn.tiny{width:auto; padding:9px 14px; font-size:13px;}
+  .row-actions{display:flex; gap:8px; margin-top:12px;}
+
+  /* ---------- List ---------- */
+  .list{margin-top:6px;}
+  .item{
+    display:grid; grid-template-columns:auto 1fr auto; align-items:center; gap:12px;
+    background:var(--panel); border:1px solid var(--line);
+    border-radius:14px; padding:13px 15px; margin-bottom:8px;
+  }
+  .dot{width:10px;height:10px;border-radius:50%;flex:0 0 auto;}
+  .item .nm{font-size:15px; font-weight:550; line-height:1.2;}
+  .item .meta{color:var(--muted); font-size:12px; margin-top:2px;}
+  .item .price{text-align:right;}
+  .item .price .mo{font-family:var(--mono); font-variant-numeric:tabular-nums; font-size:15.5px; font-weight:600;}
+  .item .price .permo{color:var(--muted); font-size:10.5px; text-transform:uppercase; letter-spacing:.08em;}
+  .badge{
+    display:inline-block; font-family:var(--mono); font-size:11px;
+    padding:2px 7px; border-radius:6px; margin-top:5px;
+    background:var(--panel-2); color:var(--muted); border:1px solid var(--line);
+  }
+  .badge.soon{color:var(--amber); border-color:rgba(245,184,81,.4);}
+  .badge.over{color:var(--rose); border-color:rgba(242,96,123,.4);}
+  .item-tap{display:contents; cursor:pointer;}
+
+  /* ---------- Category bars ---------- */
+  .cat-row{display:flex; align-items:center; gap:10px; margin:9px 2px;}
+  .cat-row .cn{font-size:13px; width:88px; flex:0 0 auto; color:var(--text);}
+  .bar{flex:1; height:8px; background:var(--panel-2); border-radius:99px; overflow:hidden;}
+  .bar > span{display:block; height:100%; border-radius:99px;}
+  .cat-row .cv{font-family:var(--mono); font-variant-numeric:tabular-nums; font-size:12.5px; color:var(--muted); width:74px; text-align:right;}
+
+  /* ---------- Empty ---------- */
+  .empty{
+    text-align:center; color:var(--muted); font-size:14px;
+    border:1px dashed var(--line); border-radius:16px; padding:34px 20px; margin-top:8px;
+  }
+  .empty b{color:var(--text); display:block; margin-bottom:4px; font-weight:600;}
+
+  /* ---------- Due-soon banner ---------- */
+  .due-banner{
+    margin-top:14px; border:1px solid rgba(245,184,81,.42);
+    background:rgba(245,184,81,.10); border-radius:14px;
+    padding:12px 14px; font-size:13.5px; line-height:1.6; color:var(--text);
+  }
+  .due-banner b{color:var(--amber); font-weight:600;}
+  .due-banner .sep{color:var(--muted); margin:0 4px;}
+
+  /* note under a list item */
+  .item .note{color:var(--muted); font-size:12px; margin-top:4px; font-style:italic;}
+
+  /* ---------- Data footer ---------- */
+  .data{display:flex; flex-wrap:wrap; gap:8px; margin:22px 0 8px; justify-content:center;}
+  .data .btn.tiny{flex:1; min-width:120px;}
+  .foot{color:var(--muted); font-size:11px; text-align:center; margin:16px 0 8px; line-height:1.6;}
+
+  @media (prefers-reduced-motion:reduce){*{animation:none!important; transition:none!important;}}
+</style>
+</head>
+<body>
+
+<header>
+  <div class="logo mono">↻</div>
+  <div>
+    <div class="name">Renewal</div><!-- displayed uppercase via CSS -->
+    <div class="tag">what your subscriptions really cost</div>
+  </div>
+</header>
+
+<!-- HERO -->
+<section class="hero">
+  <div class="eyebrow">Yearly burn</div>
+  <div class="year mono"><span class="cur" id="hero-cur">$</span><span id="hero-year">0</span></div>
+  <div class="sub" id="hero-sub">Add a subscription to see the real number.</div>
+  <div class="hero-split">
+    <div class="stat">
+      <div class="k">Per month</div>
+      <div class="v mono" id="stat-month">—</div>
+    </div>
+    <div class="stat">
+      <div class="k">Active plans</div>
+      <div class="v mono" id="stat-count">0</div>
+    </div>
+  </div>
+</section>
+
+<!-- DUE SOON -->
+<div id="due-banner" style="display:none;"></div>
+
+<!-- UPCOMING -->
+<div id="upcoming-wrap" style="display:none;">
+  <div class="section-label">Coming up</div>
+  <div class="upcoming" id="upcoming"></div>
+</div>
+
+<!-- ADD / EDIT -->
+<div class="section-label" id="form-label">Add a subscription</div>
+<div class="add">
+  <div class="grid g2">
+    <div>
+      <label>Name</label>
+      <input id="f-name" type="text" placeholder="Netflix" autocomplete="off">
+    </div>
+    <div>
+      <label>Category</label>
+      <select id="f-cat">
+        <option>Streaming</option>
+        <option>Music</option>
+        <option>Software</option>
+        <option>Cloud</option>
+        <option>News</option>
+        <option>Fitness</option>
+        <option>Gaming</option>
+        <option>Utilities</option>
+        <option>Other</option>
+      </select>
+    </div>
+  </div>
+  <div class="grid g2" style="margin-top:10px;">
+    <div>
+      <label>Price</label>
+      <input id="f-price" class="money" type="text" inputmode="decimal" placeholder="0.00" autocomplete="off" oninput="formatPriceInput(this)">
+    </div>
+    <div>
+      <label>Every</label>
+      <select id="f-cycle">
+        <option value="weekly">Week</option>
+        <option value="monthly" selected>Month</option>
+        <option value="quarterly">Quarter</option>
+        <option value="yearly">Year</option>
+      </select>
+    </div>
+  </div>
+  <div style="margin-top:10px;">
+    <label>Next renews</label>
+    <input id="f-date" type="date">
+  </div>
+  <div style="margin-top:10px;">
+    <label>Note — optional</label>
+    <input id="f-note" type="text" placeholder="e.g. on the Visa ending 4021" autocomplete="off">
+  </div>
+  <div class="row-actions">
+    <button class="btn" id="save-btn" onclick="saveSub()">Add subscription</button>
+    <button class="btn ghost tiny" id="cancel-btn" onclick="resetForm()" style="display:none;">Cancel</button>
+  </div>
+</div>
+
+<!-- LIST -->
+<div class="section-label" id="list-label" style="display:none;">Your subscriptions</div>
+<div class="list" id="list"></div>
+<div class="empty" id="empty">
+  <b>No subscriptions yet.</b>
+  Add your first one above and watch the yearly total appear.
+</div>
+
+<!-- CATEGORIES -->
+<div id="cat-wrap" style="display:none;">
+  <div class="section-label">Where it goes</div>
+  <div id="cats"></div>
+</div>
+
+<!-- CALENDAR REMINDERS -->
+<button class="btn" id="cal-btn" style="margin-top:22px; display:none;" onclick="addAllToCalendar()">
+  Add renewals to calendar
+</button>
+<p id="cal-hint" class="foot" style="display:none; margin:8px 0 0;">Creates a repeating event for each, with a reminder 7 days before.</p>
+
+<!-- DATA -->
+<div class="data">
+  <button class="btn ghost tiny" onclick="exportJSON()">Export backup</button>
+  <button class="btn ghost tiny" onclick="exportCSV()">Export CSV</button>
+  <button class="btn ghost tiny" onclick="document.getElementById('import-file').click()">Import backup</button>
+  <button class="btn ghost tiny" onclick="clearAll()" style="color:var(--rose);">Clear all data</button>
+  <input id="import-file" type="file" accept="application/json" style="display:none" onchange="importJSON(event)">
+</div>
+<div class="data" style="margin-top:0;">
+  <span style="color:var(--muted);font-size:12px;align-self:center;">Currency</span>
+  <select id="cur-sel" onchange="changeCurrency(this.value)" style="width:auto;flex:0 0 auto;padding:10px 32px 10px 12px;">
+    <option>$</option><option>€</option><option>£</option><option>¥</option><option>Rp</option><option>₹</option><option>A$</option><option>R$</option>
+  </select>
+</div>
+<div class="foot" id="foot">Everything is stored only on this device. Nothing leaves your phone.</div>
+
+<script>
+/* ============================================================
+   Renewal — a dependency-free subscription tracker.
+   Data lives in localStorage (falls back to memory if blocked,
+   e.g. inside a sandboxed preview). No API, no keys, no network.
+   ============================================================ */
+
+const KEY = 'renewal_v1';
+
+const CATEGORIES = [
+  {name:'Streaming',  color:'#F2607B'},
+  {name:'Music',      color:'#B98BF0'},
+  {name:'Software',   color:'#3DDC97'},
+  {name:'Cloud',      color:'#5AB0F5'},
+  {name:'News',       color:'#F5B851'},
+  {name:'Fitness',    color:'#6EE7B7'},
+  {name:'Gaming',     color:'#8B8BF5'},
+  {name:'Utilities',  color:'#7FD1C4'},
+  {name:'Other',      color:'#8B95A5'},
+];
+const CURRENCIES = ['$','€','£','¥','Rp','₹','A$','R$'];
+
+let state = { symbol:'$', subs:[] };
+let editingId = null;
+let heroAnim = null;
+
+/* ---------- storage (safe) ---------- */
+function load(){
+  try{
+    const raw = localStorage.getItem(KEY);
+    if(raw) state = Object.assign(state, JSON.parse(raw));
+  }catch(e){ /* preview sandbox: stay in memory */ }
+}
+function save(){
+  try{ localStorage.setItem(KEY, JSON.stringify(state)); }
+  catch(e){ /* memory-only; still works this session */ }
+}
+
+/* ---------- money maths ---------- */
+const PER_MONTH = { weekly:52/12, monthly:1, quarterly:1/3, yearly:1/12 };
+function monthly(s){ return (Number(s.price)||0) * PER_MONTH[s.cycle]; }
+function yearly(s){ return monthly(s) * 12; }
+
+function noDecimals(){ return state.symbol==='Rp' || state.symbol==='¥'; }
+function fmtMoney(n){
+  const dp = noDecimals() ? 0 : 2;
+  return Number(n).toLocaleString('en-US',{minimumFractionDigits:dp, maximumFractionDigits:dp});
+}
+
+/* ---------- dates ---------- */
+const DAY = 86400000;
+function startOfToday(){ const d=new Date(); d.setHours(0,0,0,0); return d; }
+function addCycle(date, cycle){
+  const d = new Date(date);
+  if(cycle==='weekly') d.setDate(d.getDate()+7);
+  else if(cycle==='monthly') d.setMonth(d.getMonth()+1);
+  else if(cycle==='quarterly') d.setMonth(d.getMonth()+3);
+  else d.setFullYear(d.getFullYear()+1);
+  return d;
+}
+// Roll a stored anchor forward until it's today or later.
+function nextRenewal(s){
+  if(!s.anchor) return null;
+  let d = new Date(s.anchor + 'T00:00:00');
+  const today = startOfToday();
+  let guard = 0;
+  while(d < today && guard++ < 600) d = addCycle(d, s.cycle);
+  return d;
+}
+function daysUntil(date){
+  if(!date) return null;
+  return Math.round((date - startOfToday())/DAY);
+}
+function catColor(name){ const c = CATEGORIES.find(c=>c.name===name); return c?c.color:'#8B95A5'; }
+
+/* ---------- rendering ---------- */
+function animateHero(target){
+  const el = document.getElementById('hero-year');
+  const start = Number((el.textContent||'0').replace(/[^0-9.]/g,'')) || 0;
+  const reduce = window.matchMedia('(prefers-reduced-motion:reduce)').matches;
+  if(heroAnim) cancelAnimationFrame(heroAnim);
+  if(reduce){ el.textContent = fmtMoney(target); return; }
+  const t0 = performance.now(), dur = 550;
+  const step = (t)=>{
+    const p = Math.min(1,(t-t0)/dur);
+    const eased = 1-Math.pow(1-p,3);
+    el.textContent = fmtMoney(start + (target-start)*eased);
+    if(p<1) heroAnim = requestAnimationFrame(step);
+  };
+  heroAnim = requestAnimationFrame(step);
+}
+
+function render(){
+  const subs = state.subs.slice().sort((a,b)=>{
+    const da = daysUntil(nextRenewal(a)) ?? 9999;
+    const db = daysUntil(nextRenewal(b)) ?? 9999;
+    return da - db;
+  });
+
+  document.getElementById('hero-cur').textContent = state.symbol;
+  const totalMonth = state.subs.reduce((s,x)=>s+monthly(x),0);
+  animateHero(totalMonth*12);
+  document.getElementById('stat-month').textContent = state.symbol + fmtMoney(totalMonth);
+  document.getElementById('stat-count').textContent = state.subs.length;
+  document.getElementById('hero-sub').textContent = state.subs.length
+    ? `${state.symbol}${fmtMoney(totalMonth/30.4)} a day across ${state.subs.length} plan${state.subs.length>1?'s':''}.`
+    : 'Add a subscription to see the real number.';
+
+  // upcoming
+  const upWrap = document.getElementById('upcoming-wrap');
+  const up = document.getElementById('upcoming');
+  const withDates = subs.filter(s=>nextRenewal(s)!==null).slice(0,8);
+  if(withDates.length){
+    upWrap.style.display='block';
+    up.innerHTML = withDates.map(s=>{
+      const d = daysUntil(nextRenewal(s));
+      const soon = d<=7;
+      const when = d===0?'today':d===1?'tomorrow':`in ${d} days`;
+      return `<div class="up-card ${soon?'soon':''}">
+        <div class="days mono">${d}</div>
+        <div class="lbl">day${d===1?'':'s'} · ${when}</div>
+        <div class="nm">${esc(s.name)}</div>
+      </div>`;
+    }).join('');
+  } else upWrap.style.display='none';
+
+  // list
+  const list = document.getElementById('list');
+  const empty = document.getElementById('empty');
+  const listLabel = document.getElementById('list-label');
+  if(!subs.length){
+    list.innerHTML=''; empty.style.display='block'; listLabel.style.display='none';
+  }else{
+    empty.style.display='none'; listLabel.style.display='block';
+    list.innerHTML = subs.map(s=>{
+      const d = daysUntil(nextRenewal(s));
+      let badge='';
+      if(d!==null){
+        const cls = d<0?'over':(d<=7?'soon':'');
+        const txt = d<0?`overdue ${-d}d`:(d===0?'renews today':`renews in ${d}d`);
+        badge = `<span class="badge ${cls}">${txt}</span>`;
+      }
+      const cycleLabel = {weekly:'wk',monthly:'mo',quarterly:'qtr',yearly:'yr'}[s.cycle];
+      const noteLine = s.note ? `<div class="note">${esc(s.note)}</div>` : '';
+      return `<div class="item">
+        <span class="dot" style="background:${catColor(s.category)}"></span>
+        <div class="item-tap" onclick="editSub('${s.id}')">
+          <div>
+            <div class="nm">${esc(s.name)}</div>
+            <div class="meta">${state.symbol}${fmtMoney(s.price)} / ${cycleLabel} · ${esc(s.category)}</div>
+            ${badge}
+            ${noteLine}
+          </div>
+        </div>
+        <div class="price">
+          <div class="mo mono">${state.symbol}${fmtMoney(monthly(s))}</div>
+          <div class="permo">per month</div>
+        </div>
+      </div>`;
+    }).join('');
+  }
+
+  // categories
+  const catWrap = document.getElementById('cat-wrap');
+  const cats = document.getElementById('cats');
+  if(state.subs.length){
+    const totals = {};
+    state.subs.forEach(s=>{ totals[s.category]=(totals[s.category]||0)+monthly(s); });
+    const max = Math.max(...Object.values(totals));
+    const rows = Object.entries(totals).sort((a,b)=>b[1]-a[1]);
+    catWrap.style.display='block';
+    cats.innerHTML = rows.map(([name,val])=>`
+      <div class="cat-row">
+        <div class="cn">${esc(name)}</div>
+        <div class="bar"><span style="width:${Math.max(6,(val/max)*100)}%;background:${catColor(name)}"></span></div>
+        <div class="cv">${state.symbol}${fmtMoney(val)}</div>
+      </div>`).join('');
+  } else catWrap.style.display='none';
+
+  // due-soon banner + calendar button visibility
+  renderDueBanner();
+  const hasDates = state.subs.some(s=>nextRenewal(s));
+  document.getElementById('cal-btn').style.display = hasDates ? 'block' : 'none';
+  document.getElementById('cal-hint').style.display = hasDates ? 'block' : 'none';
+}
+
+function renderDueBanner(){
+  const el = document.getElementById('due-banner');
+  const soon = state.subs
+    .map(s=>({ s, d: daysUntil(nextRenewal(s)) }))
+    .filter(x=>x.d!==null && x.d<=7)
+    .sort((a,b)=>a.d-b.d);
+  if(!soon.length){ el.style.display='none'; return; }
+  const parts = soon.map(({s,d})=>{
+    const when = d===0 ? 'renews today' : d===1 ? 'renews tomorrow' : `in ${d} days`;
+    return `<b>${esc(s.name)}</b> ${when}`;
+  });
+  el.className = 'due-banner';
+  el.style.display = 'block';
+  el.innerHTML = '\u23F0 ' + parts.join('<span class="sep">\u00B7</span>');
+}
+
+function esc(str){ return String(str).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+
+/* ---------- price input formatting (live thousands separators) ---------- */
+function formatPriceInput(el){
+  const before = el.value.slice(0, el.selectionStart ?? el.value.length);
+  const digitsBefore = (before.match(/[0-9]/g) || []).length;
+
+  let raw = el.value.replace(/[^0-9.]/g, '');
+  const firstDot = raw.indexOf('.');
+  if(firstDot !== -1) raw = raw.slice(0, firstDot + 1) + raw.slice(firstDot + 1).replace(/\./g, '');
+
+  const parts = raw.split('.');
+  const intPart = parts[0].replace(/^0+(?=\d)/, '');
+  let out;
+  if(raw.indexOf('.') !== -1){
+    out = (intPart ? Number(intPart).toLocaleString('en-US') : '0') + '.' + (parts[1] || '').slice(0, 2);
+  }else{
+    out = intPart ? Number(intPart).toLocaleString('en-US') : '';
+  }
+  el.value = out;
+
+  // Keep the caret roughly where the user was typing (count digits, not characters).
+  let pos = 0, seen = 0;
+  while(pos < out.length && seen < digitsBefore){ if(/[0-9]/.test(out[pos])) seen++; pos++; }
+  try{ el.setSelectionRange(pos, pos); }catch(e){}
+}
+function parsePrice(){
+  return parseFloat(document.getElementById('f-price').value.replace(/,/g, ''));
+}
+function priceToField(n){
+  return Number(n).toLocaleString('en-US', { maximumFractionDigits: 2 });
+}
+
+/* ---------- form actions ---------- */
+function saveSub(){
+  const name = document.getElementById('f-name').value.trim();
+  const price = parsePrice();
+  const cat = document.getElementById('f-cat').value;
+  const cycle = document.getElementById('f-cycle').value;
+  const date = document.getElementById('f-date').value; // '' allowed
+  const note = document.getElementById('f-note').value.trim();
+
+  if(!name){ flashField('f-name'); return; }
+  if(isNaN(price) || price<0){ flashField('f-price'); return; }
+
+  if(editingId){
+    const s = state.subs.find(x=>x.id===editingId);
+    Object.assign(s,{name,price,category:cat,cycle,anchor:date||null,note});
+  }else{
+    state.subs.push({ id:'s'+Date.now().toString(36), name, price, category:cat, cycle, anchor:date||null, note });
+  }
+  save(); resetForm(); render();
+}
+function editSub(id){
+  const s = state.subs.find(x=>x.id===id); if(!s) return;
+  editingId = id;
+  document.getElementById('f-name').value = s.name;
+  document.getElementById('f-price').value = priceToField(s.price);
+  document.getElementById('f-cat').value = s.category;
+  document.getElementById('f-cycle').value = s.cycle;
+  document.getElementById('f-date').value = s.anchor || '';
+  document.getElementById('f-note').value = s.note || '';
+  document.getElementById('form-label').textContent = 'Edit subscription';
+  document.getElementById('save-btn').textContent = 'Save changes';
+  document.getElementById('cancel-btn').style.display = 'block';
+  // add a delete button once
+  let del = document.getElementById('delete-btn');
+  if(!del){
+    del = document.createElement('button');
+    del.id='delete-btn'; del.className='btn ghost tiny'; del.textContent='Delete';
+    del.style.color = 'var(--rose)';
+    del.onclick = deleteSub;
+    document.querySelector('.row-actions').appendChild(del);
+  }
+  window.scrollTo({top:0,behavior:'smooth'});
+}
+function deleteSub(){
+  if(!editingId) return;
+  state.subs = state.subs.filter(x=>x.id!==editingId);
+  save(); resetForm(); render();
+}
+function resetForm(){
+  editingId = null;
+  ['f-name','f-price','f-date','f-note'].forEach(id=>document.getElementById(id).value='');
+  document.getElementById('f-cycle').value='monthly';
+  document.getElementById('f-cat').selectedIndex=0;
+  document.getElementById('form-label').textContent='Add a subscription';
+  document.getElementById('save-btn').textContent='Add subscription';
+  document.getElementById('cancel-btn').style.display='none';
+  const del = document.getElementById('delete-btn'); if(del) del.remove();
+}
+function flashField(id){
+  const el = document.getElementById(id);
+  el.style.borderColor='var(--rose)';
+  el.focus();
+  setTimeout(()=>el.style.borderColor='',900);
+}
+
+/* ---------- data portability ---------- */
+function download(filename, text, type){
+  const blob = new Blob([text],{type});
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href=url; a.download=filename; a.click();
+  setTimeout(()=>URL.revokeObjectURL(url),1000);
+}
+function exportJSON(){
+  download('renewal-backup.json', JSON.stringify(state,null,2), 'application/json');
+}
+function exportCSV(){
+  const rows = [['Name','Category','Price','Cycle','Next renews','Monthly equivalent','Yearly','Note']];
+  state.subs.forEach(s=>{
+    const nr = nextRenewal(s);
+    rows.push([s.name, s.category, s.price, s.cycle,
+      nr?nr.toISOString().slice(0,10):'', monthly(s).toFixed(2), yearly(s).toFixed(2), s.note||'']);
+  });
+  const csv = rows.map(r=>r.map(c=>`"${String(c).replace(/"/g,'""')}"`).join(',')).join('\n');
+  download('renewal-subscriptions.csv', csv, 'text/csv');
+}
+function importJSON(ev){
+  const file = ev.target.files[0]; if(!file) return;
+  const reader = new FileReader();
+  reader.onload = ()=>{
+    try{
+      const data = JSON.parse(reader.result);
+      if(!Array.isArray(data.subs)) throw new Error('bad file');
+      state = Object.assign({symbol:'$'}, data);
+      save();
+      const cs = document.getElementById('cur-sel'); if(cs) cs.value = state.symbol;
+      render();
+      document.getElementById('foot').textContent = `Imported ${data.subs.length} subscriptions.`;
+    }catch(e){
+      document.getElementById('foot').textContent = "That file didn't look like a Renewal backup.";
+    }
+    ev.target.value='';
+  };
+  reader.readAsText(file);
+}
+
+/* ---------- calendar reminders (.ics) ---------- */
+function icsEscape(t){
+  return String(t).replace(/\\/g,'\\\\').replace(/;/g,'\\;').replace(/,/g,'\\,').replace(/\r?\n/g,'\\n');
+}
+function icsFold(line){
+  let out='';
+  while(line.length>72){ out += line.slice(0,72) + '\r\n '; line = line.slice(72); }
+  return out + line;
+}
+function icsDateOnly(d){ const p=n=>String(n).padStart(2,'0'); return d.getFullYear()+p(d.getMonth()+1)+p(d.getDate()); }
+function icsStamp(){
+  const d=new Date(), p=n=>String(n).padStart(2,'0');
+  return d.getUTCFullYear()+p(d.getUTCMonth()+1)+p(d.getUTCDate())+'T'+p(d.getUTCHours())+p(d.getUTCMinutes())+p(d.getUTCSeconds())+'Z';
+}
+function veventForSub(s){
+  const nr = nextRenewal(s); if(!nr) return null;
+  const endD = new Date(nr); endD.setDate(endD.getDate()+1);
+  const rrule = {weekly:'FREQ=WEEKLY',monthly:'FREQ=MONTHLY',quarterly:'FREQ=MONTHLY;INTERVAL=3',yearly:'FREQ=YEARLY'}[s.cycle];
+  const cycleWord = {weekly:'weekly',monthly:'monthly',quarterly:'quarterly',yearly:'yearly'}[s.cycle];
+  const summary = `${s.name} renews (${state.symbol}${fmtMoney(s.price)})`;
+  let desc = `${s.name} — ${state.symbol}${fmtMoney(s.price)} ${cycleWord}, about ${state.symbol}${fmtMoney(monthly(s))} per month.`;
+  if(s.note) desc += ` Note: ${s.note}`;
+  return [
+    'BEGIN:VEVENT',
+    'UID:'+s.id+'@renewal',
+    'DTSTAMP:'+icsStamp(),
+    'DTSTART;VALUE=DATE:'+icsDateOnly(nr),
+    'DTEND;VALUE=DATE:'+icsDateOnly(endD),
+    'RRULE:'+rrule,
+    'SUMMARY:'+icsEscape(summary),
+    'DESCRIPTION:'+icsEscape(desc),
+    'BEGIN:VALARM',
+    'ACTION:DISPLAY',
+    'DESCRIPTION:'+icsEscape(s.name+' renews in 7 days'),
+    'TRIGGER:-P7D',
+    'END:VALARM',
+    'END:VEVENT'
+  ].map(icsFold).join('\r\n');
+}
+function addAllToCalendar(){
+  const dated = state.subs.filter(s=>nextRenewal(s));
+  if(!dated.length){
+    document.getElementById('foot').textContent = 'Give your subscriptions a "Next renews" date first.';
+    return;
+  }
+  const body = [
+    'BEGIN:VCALENDAR','VERSION:2.0','PRODID:-//Renewal//Subscription Tracker//EN','CALSCALE:GREGORIAN','METHOD:PUBLISH'
+  ].map(icsFold).join('\r\n') + '\r\n' +
+    dated.map(veventForSub).join('\r\n') + '\r\n' + 'END:VCALENDAR';
+  download('renewal-reminders.ics', body, 'text/calendar');
+  const n = dated.length;
+  document.getElementById('foot').textContent = `Opening your calendar with ${n} reminder${n>1?'s':''}, 7 days before each renewal.`;
+}
+
+/* ---------- currency ---------- */
+function changeCurrency(v){ state.symbol = v; save(); render(); }
+
+/* ---------- delete everything ---------- */
+function clearAll(){
+  if(!confirm('Delete all subscriptions from this device? This can\u2019t be undone. Export a backup first if you want to keep them.')) return;
+  state = { symbol: state.symbol, subs: [] };
+  try{ localStorage.removeItem(KEY); }catch(e){}
+  save();
+  resetForm();
+  render();
+  document.getElementById('foot').textContent = 'All subscriptions deleted.';
+}
+
+/* ---------- init ---------- */
+load();
+const curSel = document.getElementById('cur-sel');
+if(curSel) curSel.value = state.symbol;
+render();
+
+/* ---------- PWA: register the service worker (enables install + offline) ---------- */
+if('serviceWorker' in navigator){
+  window.addEventListener('load', ()=>{
+    navigator.serviceWorker.register('./sw.js').catch(()=>{ /* fine if unsupported */ });
+  });
+}
+</script>
+</body>
+</html>

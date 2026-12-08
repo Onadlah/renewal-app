@@ -353,12 +353,32 @@ let heroAnim = null;
 function load(){
   try{
     const raw = localStorage.getItem(KEY);
-    if(raw) state = Object.assign(state, JSON.parse(raw));
+    if(raw) state = cleanState(JSON.parse(raw));
   }catch(e){ /* preview sandbox: stay in memory */ }
 }
 function save(){
   try{ localStorage.setItem(KEY, JSON.stringify(state)); }
   catch(e){ /* memory-only; still works this session */ }
+}
+
+/* Stored data and backup files are checked field by field before the app uses them. */
+const CYCLES = ['weekly','monthly','quarterly','yearly'];
+function cleanState(data){
+  const ids = new Set();
+  const list = data && Array.isArray(data.subs) ? data.subs : [];
+  const subs = [];
+  list.forEach((s,i)=>{
+    if(!s || typeof s!=='object' || !String(s.name ?? '').trim() || !CYCLES.includes(s.cycle)) return;
+    const price = Number(s.price);
+    if(!Number.isFinite(price) || price<0) return;
+    let id = typeof s.id==='string' && /^[A-Za-z0-9_-]+$/.test(s.id) ? s.id : '';
+    if(!id || ids.has(id)) id = 's'+Date.now().toString(36)+'-'+i;
+    ids.add(id);
+    const anchor = typeof s.anchor==='string' && /^\d{4}-\d{2}-\d{2}$/.test(s.anchor) && !isNaN(new Date(s.anchor+'T00:00:00')) ? s.anchor : null;
+    subs.push({ id, name:String(s.name), price, cycle:s.cycle, anchor, note:String(s.note ?? ''),
+      category: CATEGORIES.some(c=>c.name===s.category) ? s.category : 'Other' });
+  });
+  return { symbol: data && CURRENCIES.includes(data.symbol) ? data.symbol : '$', subs };
 }
 
 /* ---------- money maths ---------- */
@@ -375,21 +395,25 @@ function fmtMoney(n){
 /* ---------- dates ---------- */
 const DAY = 86400000;
 function startOfToday(){ const d=new Date(); d.setHours(0,0,0,0); return d; }
-function addCycle(date, cycle){
-  const d = new Date(date);
-  if(cycle==='weekly') d.setDate(d.getDate()+7);
-  else if(cycle==='monthly') d.setMonth(d.getMonth()+1);
-  else if(cycle==='quarterly') d.setMonth(d.getMonth()+3);
-  else d.setFullYear(d.getFullYear()+1);
+// Same day of the month as the anchor, or the month's last day when it is shorter (31 Jan -> 28 Feb -> 31 Mar).
+function addMonths(anchor, months){
+  const d = new Date(anchor.getFullYear(), anchor.getMonth()+months, 1);
+  const last = new Date(d.getFullYear(), d.getMonth()+1, 0).getDate();
+  d.setDate(Math.min(anchor.getDate(), last));
   return d;
 }
-// Roll a stored anchor forward until it's today or later.
+// Roll a stored anchor forward until it's today or later. Each step counts from the anchor, so dates don't drift.
 function nextRenewal(s){
   if(!s.anchor) return null;
-  let d = new Date(s.anchor + 'T00:00:00');
+  const start = new Date(s.anchor + 'T00:00:00');
   const today = startOfToday();
-  let guard = 0;
-  while(d < today && guard++ < 600) d = addCycle(d, s.cycle);
+  let d = start, n = 0;
+  while(d < today && n < 6000){
+    n++;
+    d = s.cycle==='weekly'
+      ? new Date(start.getFullYear(), start.getMonth(), start.getDate()+7*n)
+      : addMonths(start, n * ({monthly:1, quarterly:3}[s.cycle] || 12));
+  }
   return d;
 }
 function daysUntil(date){
@@ -532,7 +556,9 @@ function formatPriceInput(el){
   const before = el.value.slice(0, el.selectionStart ?? el.value.length);
   const digitsBefore = (before.match(/[0-9]/g) || []).length;
 
-  let raw = el.value.replace(/[^0-9.]/g, '');
+  // Rupiah and yen have no decimals, so a typed dot is a thousands separator (54.999 = 54,999).
+  // A pasted ".00" ending is dropped first so it is not read as two more digits.
+  let raw = noDecimals() ? el.value.replace(/\.\d{1,2}$/, '').replace(/[^0-9]/g, '') : el.value.replace(/[^0-9.]/g, '');
   const firstDot = raw.indexOf('.');
   if(firstDot !== -1) raw = raw.slice(0, firstDot + 1) + raw.slice(firstDot + 1).replace(/\./g, '');
 
@@ -555,7 +581,7 @@ function parsePrice(){
   return parseFloat(document.getElementById('f-price').value.replace(/,/g, ''));
 }
 function priceToField(n){
-  return Number(n).toLocaleString('en-US', { maximumFractionDigits: 2 });
+  return Number(n).toLocaleString('en-US', { maximumFractionDigits: noDecimals() ? 0 : 2 });
 }
 
 /* ---------- form actions ---------- */
@@ -639,10 +665,12 @@ function exportCSV(){
   state.subs.forEach(s=>{
     const nr = nextRenewal(s);
     rows.push([s.name, s.category, s.price, s.cycle,
-      nr?nr.toISOString().slice(0,10):'', monthly(s).toFixed(2), yearly(s).toFixed(2), s.note||'']);
+      nr?isoDate(nr):'', monthly(s).toFixed(2), yearly(s).toFixed(2), s.note||'']);
   });
-  const csv = rows.map(r=>r.map(c=>`"${String(c).replace(/"/g,'""')}"`).join(',')).join('\n');
-  download('renewal-subscriptions.csv', csv, 'text/csv');
+  // Text starting with = + - @ would run as a formula in Excel or Sheets, so it gets a leading apostrophe.
+  const cell = c => typeof c==='string' && /^[=+\-@\t\r]/.test(c) ? "'"+c : String(c);
+  const csv = rows.map(r=>r.map(c=>`"${cell(c).replace(/"/g,'""')}"`).join(',')).join('\n');
+  download('renewal-subscriptions.csv', '\uFEFF'+csv, 'text/csv;charset=utf-8'); // BOM: Excel reads ₹ and € correctly
 }
 function importJSON(ev){
   const file = ev.target.files[0]; if(!file) return;
@@ -651,11 +679,16 @@ function importJSON(ev){
     try{
       const data = JSON.parse(reader.result);
       if(!Array.isArray(data.subs)) throw new Error('bad file');
-      state = Object.assign({symbol:'$'}, data);
+      const next = cleanState(data);
+      if(data.subs.length && !next.subs.length) throw new Error('bad file');
+      if(state.subs.length && !confirm(`Replace your ${state.subs.length} subscription(s) with the ${next.subs.length} in this backup?`)){ ev.target.value=''; return; }
+      state = next;
       save();
+      resetForm();
       const cs = document.getElementById('cur-sel'); if(cs) cs.value = state.symbol;
       render();
-      document.getElementById('foot').textContent = `Imported ${data.subs.length} subscriptions.`;
+      const skipped = data.subs.length - next.subs.length;
+      document.getElementById('foot').textContent = `Imported ${next.subs.length} subscriptions.` + (skipped ? ` Skipped ${skipped} damaged one(s).` : '');
     }catch(e){
       document.getElementById('foot').textContent = "That file didn't look like a Renewal backup.";
     }
@@ -674,6 +707,15 @@ function icsFold(line){
   return out + line;
 }
 function icsDateOnly(d){ const p=n=>String(n).padStart(2,'0'); return d.getFullYear()+p(d.getMonth()+1)+p(d.getDate()); }
+function isoDate(d){ return icsDateOnly(d).replace(/^(\d{4})(\d{2})(\d{2})$/,'$1-$2-$3'); }
+// Repeat rule that matches the app: days 29-31 fall back to the month's last day instead of skipping the month.
+function icsRule(s){
+  const base = {weekly:'FREQ=WEEKLY',monthly:'FREQ=MONTHLY',quarterly:'FREQ=MONTHLY;INTERVAL=3',yearly:'FREQ=YEARLY'}[s.cycle];
+  const day = Number(s.anchor.slice(8,10)), month = Number(s.anchor.slice(5,7));
+  if(s.cycle==='yearly') return month===2 && day===29 ? base+';BYMONTH=2;BYMONTHDAY=28,29;BYSETPOS=-1' : base;
+  if(s.cycle==='weekly' || day<29) return base;
+  return base+';BYMONTHDAY='+Array.from({length:day-27},(_,i)=>28+i).join(',')+';BYSETPOS=-1';
+}
 function icsStamp(){
   const d=new Date(), p=n=>String(n).padStart(2,'0');
   return d.getUTCFullYear()+p(d.getUTCMonth()+1)+p(d.getUTCDate())+'T'+p(d.getUTCHours())+p(d.getUTCMinutes())+p(d.getUTCSeconds())+'Z';
@@ -681,7 +723,7 @@ function icsStamp(){
 function veventForSub(s){
   const nr = nextRenewal(s); if(!nr) return null;
   const endD = new Date(nr); endD.setDate(endD.getDate()+1);
-  const rrule = {weekly:'FREQ=WEEKLY',monthly:'FREQ=MONTHLY',quarterly:'FREQ=MONTHLY;INTERVAL=3',yearly:'FREQ=YEARLY'}[s.cycle];
+  const rrule = icsRule(s);
   const cycleWord = {weekly:'weekly',monthly:'monthly',quarterly:'quarterly',yearly:'yearly'}[s.cycle];
   const summary = `${s.name} renews (${state.symbol}${fmtMoney(s.price)})`;
   let desc = `${s.name} — ${state.symbol}${fmtMoney(s.price)} ${cycleWord}, about ${state.symbol}${fmtMoney(monthly(s))} per month.`;
@@ -719,7 +761,12 @@ function addAllToCalendar(){
 }
 
 /* ---------- currency ---------- */
-function changeCurrency(v){ state.symbol = v; save(); render(); }
+function changeCurrency(v){
+  const typed = parsePrice();
+  state.symbol = v;
+  if(!isNaN(typed)) document.getElementById('f-price').value = priceToField(typed);
+  save(); render();
+}
 
 /* ---------- delete everything ---------- */
 function clearAll(){
